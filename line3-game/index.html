@@ -1,5 +1,6 @@
 <title>STATIC: Line 3</title>
 <meta name="claude:viewport-fit-sides" content="cover">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=VT323&display=swap">
@@ -29,9 +30,20 @@ canvas { display: block; width: 100%; height: auto; aspect-ratio: 960 / 576; bac
 .stage::after { content: ""; position: absolute; inset: 2px; border-radius: 8px; pointer-events: none; background: repeating-linear-gradient(to bottom, rgba(255,255,255,.04) 0 1px, transparent 1px 3px); }
 .help { max-width: 960px; width: 100%; color: var(--muted); font-size: 1.25rem; display: flex; flex-wrap: wrap; gap: 4px 20px; }
 .help b { color: var(--cyan); font-weight: 400; }
+/* touch mode: canvas fills a landscape screen, controls are drawn on it */
+html.touch, html.touch body { overscroll-behavior: none; }
+html.touch body { padding-block: 0; height: 100dvh; justify-content: center; overflow: hidden; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; touch-action: none; }
+html.touch .stage { max-width: none; width: auto; }
+html.touch canvas { width: min(calc(100vw - 32px), calc((100dvh - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px)) * 960 / 576)); border-radius: 0; border: 0; touch-action: none; }
+html.touch .stage::after { inset: 0; border-radius: 0; }
+html.touch .help { display: none; }
+.rotate { display: none; position: fixed; inset: 0; z-index: 10; background: var(--bg); color: var(--cyan); font-size: 2.4rem; line-height: 1.1; align-items: center; justify-content: center; flex-direction: column; text-align: center; padding: 24px; gap: 10px; }
+.rotate small { color: var(--muted); font-size: 1.5rem; }
+@media (orientation: portrait) { html.touch .rotate { display: flex; } }
 </style>
 
 <div class="stage"><canvas id="g" tabindex="0" aria-label="Game screen"></canvas></div>
+<div class="rotate" role="alert"><span>ROTATE YOUR PHONE</span><small>STATIC plays in landscape</small></div>
 <div class="help">
   <span><b>WASD</b> move</span><span><b>MOUSE</b> aim</span><span><b>CLICK</b> attack</span>
   <span><b>E</b> pick up / throw</span><span><b>R</b> restart floor</span><span><b>M</b> music</span>
@@ -179,6 +191,19 @@ let kills = 0, totalEnemies = 0, levelTime = 0, dropped = false, clearT = 0, sha
 let mouse = { x: CW / 2, y: CH / 2 };
 const keys = {};
 const ch = () => CHANNELS[chIdx];
+let isTouch = false;
+try { isTouch = window.matchMedia("(pointer: coarse)").matches; } catch (e) {}
+if (isTouch) document.documentElement.classList.add("touch");
+const tm = { move: null, aim: null }; // active touch sticks
+const STICK_R = 70;
+const BTN = { e: { x: CW - 60, y: 150, r: 34, l: "E" }, r: { x: CW / 2 - 38, y: 36, r: 24, l: "R" }, m: { x: CW / 2 + 38, y: 36, r: 24, l: "M" } };
+let chY = 350;
+function stickVec(s) {
+  const dx = s.x - s.ox, dy = s.y - s.oy, d = Math.hypot(dx, dy);
+  if (d < 10) return { x: 0, y: 0, m: 0, a: 0 };
+  const k = Math.min(1, d / STICK_R);
+  return { x: dx / d * k, y: dy / d * k, m: k, a: Math.atan2(dy, dx) };
+}
 
 function loadLevel(i) {
   lvl = i;
@@ -305,9 +330,19 @@ function update(dt) {
   else {
     let mx = (keys.d || keys.arrowright ? 1 : 0) - (keys.a || keys.arrowleft ? 1 : 0);
     let my = (keys.s || keys.arrowdown ? 1 : 0) - (keys.w || keys.arrowup ? 1 : 0);
-    const m = Math.hypot(mx, my) || 1;
+    let moving = mx !== 0 || my !== 0;
+    if (tm.move) { const v = stickVec(tm.move); if (v.m > 0.15) { mx = v.x; my = v.y; moving = true; } }
+    const m = Math.max(1, Math.hypot(mx, my));
     move(P, (mx / m) * 190 * dt, (my / m) * 190 * dt);
-    P.aim = Math.atan2(mouse.y - P.y, mouse.x - P.x);
+    const av = tm.aim ? stickVec(tm.aim) : null;
+    if (av && av.m > 0.2) P.aim = av.a;
+    else if (isTouch) { if (moving) P.aim = Math.atan2(my, mx); }
+    else P.aim = Math.atan2(mouse.y - P.y, mouse.x - P.x);
+    if (av) {
+      if (av.m > 0.6 && !tm.aim.engaged) { tm.aim.engaged = true; attack(); }
+      else if (av.m < 0.4) tm.aim.engaged = false;
+      if (tm.aim.engaged && P.w !== "gun") attack();
+    }
   }
   P.cd = Math.max(0, P.cd - dt); P.swing = Math.max(0, P.swing - dt);
   if (comboT > 0) { comboT -= dt; if (comboT <= 0) combo = 0; }
@@ -420,8 +455,10 @@ function drawGame() {
   ctx.restore();
 
   // crosshair
-  ctx.strokeStyle = "#fff"; ctx.lineWidth = 1;
-  ctx.beginPath(); ctx.arc(mouse.x, mouse.y, 8, 0, 6.28); ctx.moveTo(mouse.x - 12, mouse.y); ctx.lineTo(mouse.x + 12, mouse.y); ctx.moveTo(mouse.x, mouse.y - 12); ctx.lineTo(mouse.x, mouse.y + 12); ctx.stroke();
+  if (!isTouch) {
+    ctx.strokeStyle = "#fff"; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.arc(mouse.x, mouse.y, 8, 0, 6.28); ctx.moveTo(mouse.x - 12, mouse.y); ctx.lineTo(mouse.x + 12, mouse.y); ctx.moveTo(mouse.x, mouse.y - 12); ctx.lineTo(mouse.x, mouse.y + 12); ctx.stroke();
+  } else if (!P.dead) drawTouch();
 
   // glitch
   if (rating < 10 && levelTime > 8 && !P.dead) {
@@ -433,8 +470,28 @@ function drawGame() {
   if (P.dead) {
     ctx.fillStyle = "rgba(11,7,22," + Math.min(0.6, deadT) + ")"; ctx.fillRect(0, 0, CW, CH);
     text("YOU DIED", CW / 2, CH / 2 - 10, 72, "#ff3d9a", "center");
-    text("Click or press R to go again", CW / 2, CH / 2 + 34, 28, "#ece6f7", "center");
+    text(isTouch ? "Tap to go again" : "Click or press R to go again", CW / 2, CH / 2 + 34, 28, "#ece6f7", "center");
   }
+}
+function drawStick(s, hx, hy, label, color) {
+  const ox = s ? s.ox : hx, oy = s ? s.oy : hy;
+  ctx.save(); ctx.globalAlpha = s ? 0.55 : 0.22; ctx.strokeStyle = color; ctx.fillStyle = color; ctx.lineWidth = 3;
+  ctx.beginPath(); ctx.arc(ox, oy, STICK_R, 0, 6.28); ctx.stroke();
+  const v = s ? stickVec(s) : { x: 0, y: 0 };
+  ctx.beginPath(); ctx.arc(ox + v.x * STICK_R, oy + v.y * STICK_R, 26, 0, 6.28); ctx.fill();
+  ctx.restore();
+  if (!s) text(label, ox, oy + 6, 22, color, "center", 0.5);
+}
+function drawTouch() {
+  drawStick(tm.move, 140, CH - 110, "MOVE", "#38e1ef");
+  drawStick(tm.aim, CW - 150, CH - 110, "AIM + ATTACK", "#ff3d9a");
+  for (const k in BTN) {
+    const b = BTN[k];
+    ctx.save(); ctx.globalAlpha = 0.4; ctx.strokeStyle = "#ece6f7"; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.arc(b.x, b.y, b.r, 0, 6.28); ctx.stroke(); ctx.restore();
+    text(b.l, b.x, b.y + 8, b.r > 30 ? 30 : 22, "#ece6f7", "center", 0.7);
+  }
+  text("GRAB / THROW", BTN.e.x, BTN.e.y + 56, 18, "#a99cc4", "center", 0.7);
 }
 function text(s, x, y, size, color, align, alpha) {
   ctx.save(); ctx.globalAlpha = alpha == null ? 1 : alpha;
@@ -463,7 +520,7 @@ function drawOverlay() {
     text("LINE 3", CW / 2, 250, 56, "#ff3d9a", "center");
     text("Answer the call. Clear the floor. Keep the ratings up.", CW / 2, 300, 28, "#a99cc4", "center");
     drawChannels(350);
-    text("Click or press SPACE to go on air", CW / 2, 520, 34, "#38e1ef", "center", 0.6 + 0.4 * Math.sin(performance.now() / 300));
+    text(isTouch ? "Tap to go on air" : "Click or press SPACE to go on air", CW / 2, 520, 34, "#38e1ef", "center", 0.6 + 0.4 * Math.sin(performance.now() / 300));
   } else if (scene === "clear" || scene === "end") {
     const g = score > 1400 * ch().mult ? "S" : score > 900 * ch().mult ? "A" : score > 500 * ch().mult ? "B" : "C";
     text(scene === "end" ? "SIGNAL CUT" : "FLOOR CLEAR", CW / 2, 110, 84, "#38e1ef", "center");
@@ -473,15 +530,16 @@ function drawOverlay() {
     if (scene === "clear") {
       text("Retune the dial:", CW / 2, 340, 26, "#a99cc4", "center");
       drawChannels(370);
-      text("Click or SPACE for floor " + (lvl + 2) + ": " + LEVELS[lvl + 1].name, CW / 2, 530, 32, "#38e1ef", "center");
+      text((isTouch ? "Tap" : "Click or SPACE") + " for floor " + (lvl + 2) + ": " + LEVELS[lvl + 1].name, CW / 2, 530, 32, "#38e1ef", "center");
     } else {
       text("TOTAL  " + totalScore, CW / 2, 350, 44, "#ece6f7", "center");
       text("The clocks roll over. The show returns next week.", CW / 2, 400, 28, "#a99cc4", "center");
-      text("Click or SPACE to start again", CW / 2, 500, 32, "#38e1ef", "center");
+      text(isTouch ? "Tap to start again" : "Click or SPACE to start again", CW / 2, 500, 32, "#38e1ef", "center");
     }
   }
 }
 function drawChannels(y) {
+  chY = y;
   CHANNELS.forEach((c, i) => {
     const sel = i === chIdx, yy = y + i * 40;
     text((sel ? "> " : "  ") + "[" + (i + 1) + "] CH " + String(c.n).padStart(2, "0") + " " + c.name, CW / 2 - 300, yy, 30, sel ? "#ffa53d" : "#a99cc4");
@@ -498,6 +556,42 @@ function advance() {
   else if (scene === "clear") { loadLevel(lvl + 1); scene = "play"; }
   else if (scene === "end") { scene = "title"; }
 }
+function cpos(e) { const r = cv.getBoundingClientRect(); return { x: (e.clientX - r.left) * CW / r.width, y: (e.clientY - r.top) * CH / r.height }; }
+function inBtn(b, c) { return Math.hypot(c.x - b.x, c.y - b.y) < b.r + 10; }
+function tapMenu(c) {
+  if (scene === "title" || scene === "clear") {
+    for (let i = 0; i < CHANNELS.length; i++) {
+      if (Math.abs(c.y - (chY + i * 40 - 10)) < 20 && c.x > CW / 2 - 330 && c.x < CW / 2 + 420) { chIdx = i; applyChannel(); sfx.click(); return; }
+    }
+  }
+  advance();
+}
+cv.addEventListener("pointerdown", e => {
+  if (e.pointerType !== "touch") return;
+  e.preventDefault();
+  if (!isTouch) { isTouch = true; document.documentElement.classList.add("touch"); }
+  audioInit();
+  const c = cpos(e);
+  if (scene !== "play") { tapMenu(c); return; }
+  if (P.dead) { if (deadT > 0.25) loadLevel(lvl); return; }
+  if (inBtn(BTN.e, c)) { interact(); return; }
+  if (inBtn(BTN.r, c)) { loadLevel(lvl); return; }
+  if (inBtn(BTN.m, c)) { musicOn = !musicOn; toast(musicOn ? "MUSIC ON" : "MUSIC OFF"); return; }
+  const side = c.x < CW / 2 ? "move" : "aim";
+  if (!tm[side]) {
+    tm[side] = { id: e.pointerId, ox: c.x, oy: c.y, x: c.x, y: c.y, engaged: false };
+    try { cv.setPointerCapture(e.pointerId); } catch (err) {}
+  }
+});
+cv.addEventListener("pointermove", e => {
+  if (e.pointerType !== "touch") return;
+  e.preventDefault();
+  const c = cpos(e);
+  for (const k of ["move", "aim"]) if (tm[k] && tm[k].id === e.pointerId) { tm[k].x = c.x; tm[k].y = c.y; }
+});
+function endPtr(e) { for (const k of ["move", "aim"]) if (tm[k] && tm[k].id === e.pointerId) tm[k] = null; }
+cv.addEventListener("pointerup", endPtr);
+cv.addEventListener("pointercancel", endPtr);
 cv.addEventListener("mousemove", setMouse);
 cv.addEventListener("contextmenu", e => e.preventDefault());
 cv.addEventListener("mousedown", e => {
@@ -531,7 +625,9 @@ loadLevel(0); applyChannel();
 let last = performance.now();
 function frame(now) {
   const dt = Math.min(0.05, (now - last) / 1000); last = now;
-  update(dt); music();
+  const portrait = document.documentElement.classList.contains("touch") && innerHeight > innerWidth;
+  if (!portrait) update(dt);
+  music();
   ctx.fillStyle = "#0b0716"; ctx.fillRect(0, 0, CW, CH);
   drawGame();
   if (scene !== "play") drawOverlay();
